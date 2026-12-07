@@ -98,6 +98,49 @@ const INITIAL_SHOPS = [
   { id: 'SHP-7', name: 'Mechanics Yard', rate: 15000, account: '9928300007', code: '1007' },
 ];
 
+function buildDefaultUnits(): Record<string, BaseUnit> {
+  const defaults: Record<string, BaseUnit> = {};
+
+  DEFAULT_BLOCKS.forEach((b) => {
+    for (let f = 1; f <= FLATS_PER_BLOCK; f++) {
+      const key = `FLAT-${b}-${f}`;
+      defaults[key] = {
+        id: key,
+        name: `Block ${b}, Flat ${f}`,
+        category: 'residential',
+        unitDue: 2000,
+        zonalDue: 200,
+        techFee: 50,
+        contactName: 'Occupant',
+        phone: '',
+        passcode: `${b}${f}`,
+        paidMonths: [],
+        customAccount: `9928${b}${f}`,
+        bankName: 'Wema Bank',
+      };
+    }
+  });
+
+  INITIAL_SHOPS.forEach((s) => {
+    defaults[s.id] = {
+      id: s.id,
+      name: s.name,
+      category: 'commercial',
+      unitDue: s.rate,
+      zonalDue: 0,
+      techFee: 0,
+      contactName: 'Shop Operator',
+      phone: '',
+      passcode: s.code,
+      paidMonths: [],
+      customAccount: s.account,
+      bankName: 'Wema Bank',
+    };
+  });
+
+  return defaults;
+}
+
 export default function Home() {
   const [activeTab, setActiveTab] = useState<'residential' | 'commercial'>('residential');
   const [selectedBlock, setSelectedBlock] = useState('325');
@@ -182,53 +225,18 @@ export default function Home() {
       }
     }
 
-    let currentUnits: Record<string, BaseUnit> = {};
+    const baseUnits = buildDefaultUnits();
+    let currentUnits: Record<string, BaseUnit> = { ...baseUnits };
 
     if (savedUnits) {
       try {
-        currentUnits = JSON.parse(savedUnits);
+        const parsed = JSON.parse(savedUnits);
+        if (parsed && typeof parsed === 'object') {
+          currentUnits = { ...baseUnits, ...parsed };
+        }
       } catch (err) {
         console.error('Failed to parse saved units:', err);
       }
-    }
-
-    if (Object.keys(currentUnits).length === 0) {
-      DEFAULT_BLOCKS.forEach((b) => {
-        for (let f = 1; f <= FLATS_PER_BLOCK; f++) {
-          const key = `FLAT-${b}-${f}`;
-          currentUnits[key] = {
-            id: key,
-            name: `Block ${b}, Flat ${f}`,
-            category: 'residential',
-            unitDue: 2000,
-            zonalDue: 200,
-            techFee: 50,
-            contactName: 'Occupant',
-            phone: '',
-            passcode: `${b}${f}`,
-            paidMonths: [],
-            customAccount: `9928${b}${f}`,
-            bankName: 'Wema Bank',
-          };
-        }
-      });
-
-      INITIAL_SHOPS.forEach((s) => {
-        currentUnits[s.id] = {
-          id: s.id,
-          name: s.name,
-          category: 'commercial',
-          unitDue: s.rate,
-          zonalDue: 0,
-          techFee: 0,
-          contactName: 'Shop Operator',
-          phone: '',
-          passcode: s.code,
-          paidMonths: [],
-          customAccount: s.account,
-          bankName: 'Wema Bank',
-        };
-      });
     }
 
     setUnits(currentUnits);
@@ -241,24 +249,44 @@ export default function Home() {
         const dbFlats = await res.json();
         if (!Array.isArray(dbFlats)) return;
 
-        const merged = { ...currentUnits };
+        const merged: Record<string, BaseUnit> = { ...currentUnits };
         let hasUpdates = false;
 
         dbFlats.forEach((row: any) => {
-          if (!row.monnify_account_number) return;
-          const blockNum = String(row.block ?? '').replace(/\D/g, '');
-          const flatNum = String(row.flat ?? '').replace(/\D/g, '');
-          const key = `FLAT-${blockNum}-${flatNum}`;
+          const accountNumber = String(row.monnify_account_number ?? '').trim();
+          if (!accountNumber) return;
 
-          if (merged[key]) {
-            merged[key] = {
-              ...merged[key],
-              customAccount: row.monnify_account_number || merged[key].customAccount,
-              bankName: row.monnify_bank_name || 'Wema Bank',
-              paidMonths:
-                Array.isArray(row.paid_months) && row.paid_months.length > 0
-                  ? Array.from(new Set([...merged[key].paidMonths, ...row.paid_months]))
-                  : merged[key].paidMonths,
+          const blockStr = String(row.block ?? '').trim().toLowerCase();
+          const flatStr = String(row.flat ?? '').trim();
+
+          let targetKey: string | null = null;
+
+          if (blockStr === 'commercial') {
+            const shopMatch = flatStr.match(/(\d+)/);
+            if (shopMatch) {
+              const candidateKey = `SHP-${shopMatch[1]}`;
+              if (merged[candidateKey]) targetKey = candidateKey;
+            }
+          } else {
+            const blockNum = blockStr.replace(/\D/g, '');
+            const flatNum = flatStr.replace(/\D/g, '');
+            const candidateKey = `FLAT-${blockNum}-${flatNum}`;
+            if (merged[candidateKey]) targetKey = candidateKey;
+          }
+
+          if (targetKey && merged[targetKey]) {
+            const existing = merged[targetKey];
+            const nextBankName = String(row.monnify_bank_name ?? '').trim() || existing.bankName || 'Wema Bank';
+            const nextPaidMonths =
+              Array.isArray(row.paid_months) && row.paid_months.length > 0
+                ? Array.from(new Set([...existing.paidMonths, ...row.paid_months]))
+                : existing.paidMonths;
+
+            merged[targetKey] = {
+              ...existing,
+              customAccount: accountNumber,
+              bankName: nextBankName,
+              paidMonths: nextPaidMonths,
             };
             hasUpdates = true;
           }
@@ -267,6 +295,7 @@ export default function Home() {
         if (hasUpdates) {
           setUnits(merged);
           localStorage.setItem('unitmate_v8_units', JSON.stringify(merged));
+          setActiveUnit((prev) => (prev && merged[prev.id] ? merged[prev.id] : prev));
         }
       } catch (err) {
         console.error('Supabase account sync error:', err);
