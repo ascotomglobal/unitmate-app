@@ -11,12 +11,13 @@ const MONTH_QUEUE = [
   'Sep 2027', 'Oct 2027', 'Nov 2027', 'Dec 2027',
 ];
 
-export async function POST(request) {
+export async function POST(request: Request) {
   try {
     const rawBody = await request.text();
     const signature = request.headers.get('monnify-signature');
     const secretKey = (process.env.MONNIFY_SECRET_KEY || '').trim();
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://iapgvoyisrjgusktkojh.supabase.co';
+    const supabaseUrl =
+      process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://iapgvoyisrjgusktkojh.supabase.co';
     const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 
     if (!secretKey || !supabaseKey) {
@@ -40,10 +41,13 @@ export async function POST(request) {
       return NextResponse.json({ received: true, ignored: payload.eventType });
     }
 
-    const eventData = payload.eventData;
+    const eventData = payload.eventData || {};
     const txRef = eventData.transactionReference;
     const amountPaid = Number(eventData.amountPaid || 0);
-    const accountRef = eventData.product?.reference; // Matches flats.monnify_account_reference
+    const accountRef =
+      eventData.accountReference ||
+      eventData.product?.reference ||
+      '';
 
     // 2. Idempotency Check: Prevent double-crediting if Monnify retries webhook
     const checkTxRes = await fetch(
@@ -79,8 +83,8 @@ export async function POST(request) {
       }),
     });
 
-    // 4. Match flat by monnify_account_reference & credit cleared months
-    if (accountRef && amountPaid >= 2250) {
+    // 4. Match unit by monnify_account_reference & credit cleared months
+    if (accountRef && amountPaid > 0) {
       const flatRes = await fetch(
         `${supabaseUrl}/rest/v1/flats?monnify_account_reference=eq.${encodeURIComponent(accountRef)}&select=*`,
         {
@@ -94,26 +98,28 @@ export async function POST(request) {
 
       if (Array.isArray(flats) && flats.length > 0) {
         const flat = flats[0];
-        const currentPaid = Array.isArray(flat.paid_months) ? flat.paid_months : [];
-        const monthsCovered = Math.floor(amountPaid / 2250);
+        const unitRate = Number(flat.monthly_rate) > 0 ? Number(flat.monthly_rate) : 2250;
+        const monthsCovered = Math.floor(amountPaid / unitRate);
 
-        // Find oldest unpaid months in chronological order
-        const unpaidMonths = MONTH_QUEUE.filter((m) => !currentPaid.includes(m));
-        const newlyCleared = unpaidMonths.slice(0, monthsCovered);
-        const updatedPaidMonths = [...currentPaid, ...newlyCleared];
+        if (monthsCovered > 0) {
+          const currentPaid = Array.isArray(flat.paid_months) ? flat.paid_months : [];
+          const unpaidMonths = MONTH_QUEUE.filter((m) => !currentPaid.includes(m));
+          const newlyCleared = unpaidMonths.slice(0, monthsCovered);
+          const updatedPaidMonths = Array.from(new Set([...currentPaid, ...newlyCleared]));
 
-        await fetch(`${supabaseUrl}/rest/v1/flats?id=eq.${flat.id}`, {
-          method: 'PATCH',
-          headers: {
-            apikey: supabaseKey,
-            Authorization: `Bearer ${supabaseKey}`,
-            'Content-Type': 'application/json',
-            Prefer: 'return=minimal',
-          },
-          body: JSON.stringify({
-            paid_months: updatedPaidMonths,
-          }),
-        });
+          await fetch(`${supabaseUrl}/rest/v1/flats?id=eq.${flat.id}`, {
+            method: 'PATCH',
+            headers: {
+              apikey: supabaseKey,
+              Authorization: `Bearer ${supabaseKey}`,
+              'Content-Type': 'application/json',
+              Prefer: 'return=minimal',
+            },
+            body: JSON.stringify({
+              paid_months: updatedPaidMonths,
+            }),
+          });
+        }
       }
     }
 
